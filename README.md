@@ -1,27 +1,29 @@
 # protonpass-bitwarden-sync
 
-Standalone Python scripts (no dependencies, Python 3.9+) for cleaning
+Python scripts (standard library only, Python 3.9+) for cleaning
 up password vaults when migrating between **Bitwarden** and **Proton Pass**.
+The four tools share a small `common.py` helper module — keep it next to
+the scripts.
 
 | Script | What it does |
 |---|---|
-| `bw_protonpass_diff.py` | Diffs a Bitwarden export against a Proton Pass export and writes a Bitwarden-format JSON with only what's missing from (or newer than) Pass — import it into Pass without creating duplicates. |
-| `protonpass_bw_diff.py` | The same diff in the other direction: writes a Bitwarden-format JSON with only the Pass items missing from (or newer than) Bitwarden — import it into Bitwarden without creating duplicates. |
+| `bw_protonpass_diff.py` | Diffs a Bitwarden export against a Proton Pass export and writes a Bitwarden-format JSON with only what's missing from (or newer than) Proton Pass — import it into Proton Pass without creating duplicates. |
+| `protonpass_bw_diff.py` | The same diff in the other direction: writes a Bitwarden-format JSON with only the Proton Pass items missing from (or newer than) Bitwarden — import it into Bitwarden without creating duplicates. |
 | `bw_dedupe.py` | Removes duplicates from a Bitwarden export and writes a clean Bitwarden-format JSON. |
 | `protonpass_dedupe.py` | Removes duplicates from a Proton Pass export and writes a clean import-ready zip. |
 
 ## Getting the exports
 
 - **Bitwarden**: Tools → Export vault → `.json` (unencrypted)
-- **Proton Pass**: Settings → Export → JSON (produces a zip; `protonpass_dedupe.py`
-  accepts the zip directly, `bw_protonpass_diff.py` wants the `data.json` inside it)
+- **Proton Pass**: Settings → Export → JSON (produces a zip; all scripts
+  accept the zip directly, or the `data.json` inside it)
 
 ## Usage
 
 ```bash
 # What's in Bitwarden but not in Proton Pass?
-python bw_protonpass_diff.py bitwarden.json data.json -o import_me.json
-# -> import import_me.json in Pass: Settings -> Import -> Bitwarden
+python bw_protonpass_diff.py bitwarden.json "Proton Pass_export_*.zip" -o import_me.json
+# -> import import_me.json in Proton Pass: Settings -> Import -> Bitwarden
 
 # What's in Proton Pass but not in Bitwarden?
 python protonpass_bw_diff.py "Proton Pass_export_*.zip" bitwarden.json -o import_me.json
@@ -35,7 +37,7 @@ python bw_dedupe.py bitwarden.json -o bitwarden_clean.json
 # Deduplicate a Proton Pass vault (preview first)
 python protonpass_dedupe.py "Proton Pass_export_*.zip" --dry-run
 python protonpass_dedupe.py "Proton Pass_export_*.zip" -o protonpass_clean.zip
-# -> wipe the Pass vaults, then Settings -> Import -> Proton Pass
+# -> wipe the Proton Pass vaults, then Settings -> Import -> Proton Pass
 ```
 
 ## How duplicates are matched
@@ -63,9 +65,15 @@ Within a duplicate group:
 
 Trashed items are dropped: something you deleted on purpose stays deleted.
 `bw_protonpass_diff.py` additionally refuses to re-import a Bitwarden login whose
-only match is in the Pass trash (it lists them so you can double-check).
+only match is in the Proton Pass trash (it lists them so you can double-check).
 
-`protonpass_bw_diff.py` converts Pass items to Bitwarden's format: logins keep
+The diff scripts also skip notes and credit cards that already exist on the
+other side (notes match on name + note text, cards on name + card number),
+so re-running a diff after an import doesn't create duplicates. Other
+non-login items (identities, aliases, ...) can't be compared across formats
+and are always included for manual review.
+
+`protonpass_bw_diff.py` converts Proton Pass items to Bitwarden's format: logins keep
 their URLs, TOTP, custom fields and Android app links (as `androidapp://`
 URIs); credit cards are mapped to Bitwarden cards (card PINs go into the
 notes, which Bitwarden lacks a field for); notes stay notes; anything else

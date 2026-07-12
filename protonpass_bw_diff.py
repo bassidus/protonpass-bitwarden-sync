@@ -2,23 +2,27 @@
 """Diff a Proton Pass export against a Bitwarden export (reverse of
 bw_protonpass_diff.py).
 
-Writes a Bitwarden-format JSON containing only the Pass items that are
-missing from Bitwarden (or newer in Pass on password conflicts), ready
-to import into Bitwarden (Tools -> Import data -> Bitwarden .json).
+Writes a Bitwarden-format JSON containing only the Proton Pass items that
+are missing from Bitwarden (or newer in Proton Pass on password conflicts),
+ready to import into Bitwarden (Tools -> Import data -> Bitwarden .json).
 
 Matching key for logins: (place, username), where "place" is the URL's
-host:port (www. stripped) or an Android app package name, and both Pass
-itemUsername and itemEmail are matched against the Bitwarden username.
+host:port (www. stripped) or an Android app package name, and both
+Proton Pass itemUsername and itemEmail are matched against the Bitwarden
+username.
 
 Rules:
 - missing from Bitwarden                  -> kept
 - identical password already in Bitwarden -> skipped
-- different password, Pass newer          -> kept, name prefixed [CONFLICT]
+- different password, Proton Pass newer   -> kept, name prefixed [CONFLICT]
 - different password, Bitwarden newer     -> skipped, listed in the report
-- items in the Pass trash                 -> dropped
-- non-login items                         -> converted (notes, credit cards;
-                                             anything else becomes a secure
-                                             note) and kept for manual review
+- items in the Proton Pass trash          -> dropped
+- notes/cards already in Bitwarden        -> skipped (same name and note
+                                             text / card number)
+- other non-login items                   -> converted (credit cards become
+                                             Bitwarden cards; anything else
+                                             becomes a secure note) and kept
+                                             for manual review
 
 Passwords are compared in-process and never printed.
 
@@ -35,77 +39,34 @@ import argparse
 import json
 import re
 import sys
-import zipfile
 from datetime import datetime, timezone
-from urllib.parse import urlparse
+
+from common import (bw_epoch, bw_keys, bw_nonlogin_sig, load_bw_export,
+                    load_pass_export, pass_keys)
 
 
-def place(url):
-    """host:port (www. stripped) or Android package name, else None."""
-    if not url:
-        return None
-    if "://" not in url:
-        url = "https://" + url
-    p = urlparse(url)
-    host = (p.hostname or "").lower().removeprefix("www.")
-    if not host:
-        return None
-    return f"{host}:{p.port}" if p.port else host
+def index_bw(bw):
+    """Return ({(place, username): [(password, epoch), ...]}, sigs, count).
 
-
-def load_pass(path):
-    if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path) as z:
-            inner = next(n for n in z.namelist() if n.endswith("data.json"))
-            with z.open(inner) as f:
-                return json.load(f)
-    with open(path) as f:
-        return json.load(f)
-
-
-def load_bw_logins(path):
-    """Return ({(place, username): (password, epoch)}, login_count)."""
-    with open(path) as f:
-        bw = json.load(f)
-    if bw.get("encrypted"):
-        sys.exit("Bitwarden export is encrypted - re-export as plain .json")
-
-    logins = {}
-    n = 0
+    Every copy sharing a key is kept, so an item counts as identical if
+    ANY copy on the other side has the same password. sigs holds the
+    note/card signatures of the non-login items.
+    """
+    logins, sigs, n = {}, set(), 0
     for item in bw.get("items", []):
-        if item.get("type") != 1 or item.get("deletedDate"):
+        if item.get("deletedDate"):
+            continue
+        if item.get("type") != 1:
+            sig = bw_nonlogin_sig(item)
+            if sig:
+                sigs.add(sig)
             continue
         n += 1
-        login = item.get("login") or {}
-        user = (login.get("username") or "").lower()
-        password = login.get("password") or ""
-        ts = item.get("revisionDate")
-        epoch = (datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-                 if ts else 0)
-        places = {place(u.get("uri")) for u in login.get("uris") or []} - {None}
-        if not places:
-            places = {"name:" + (item.get("name") or "?").strip().lower()}
-        for key in ((p, user) for p in places):
-            prev = logins.get(key)
-            if prev and epoch < prev[1]:
-                continue  # keep the newest
-            logins[key] = (password, epoch)
-    return logins, n
-
-
-def pass_keys(idata, name):
-    content = idata.get("content", {})
-    users = {u.lower() for u in
-             (content.get("itemUsername"), content.get("itemEmail")) if u}
-    if not users:
-        users = {""}
-    apps = (idata.get("platformSpecific", {}) or {}).get(
-        "android", {}).get("allowedApps", []) or []
-    places = ({place(u) for u in content.get("urls", []) or []} |
-              {a.get("packageName", "").lower() for a in apps}) - {None, ""}
-    if not places:
-        places = {"name:" + name.strip().lower()}
-    return {(p, u) for p in places for u in users}
+        password = (item.get("login") or {}).get("password") or ""
+        epoch = bw_epoch(item)
+        for key in bw_keys(item):
+            logins.setdefault(key, []).append((password, epoch))
+    return logins, sigs, n
 
 
 def iso(epoch):
@@ -116,11 +77,12 @@ def iso(epoch):
 
 
 def bw_fields(idata):
-    """Map Pass extraFields to Bitwarden custom fields."""
+    """Map Proton Pass extraFields to Bitwarden custom fields."""
     fields = []
     for f in idata.get("extraFields") or []:
-        value = (f.get("data") or {}).get("content", "")
-        hidden = f.get("type") == "hidden"
+        d = f.get("data") or {}
+        value = d.get("content") or d.get("totpUri") or ""
+        hidden = f.get("type") in ("hidden", "totp")
         fields.append({"name": f.get("fieldName") or "field",
                        "value": value,
                        "type": 1 if hidden else 0})
@@ -130,8 +92,8 @@ def bw_fields(idata):
 def to_bw(item):
     """Convert one active Proton Pass item to a Bitwarden item."""
     idata = item.get("data", {})
-    content = idata.get("content", {}) or {}
-    meta = idata.get("metadata", {})
+    content = idata.get("content") or {}
+    meta = idata.get("metadata") or {}
     name = meta.get("name", "?")
     notes = meta.get("note") or ""
     base = {"type": 2, "name": name, "notes": notes or None,
@@ -148,9 +110,9 @@ def to_bw(item):
         if email and user != email:
             base["notes"] = "\n".join(x for x in (notes, f"Email: {email}") if x)
         uris = [{"match": None, "uri": u}
-                for u in content.get("urls", []) or []]
-        apps = (idata.get("platformSpecific", {}) or {}).get(
-            "android", {}).get("allowedApps", []) or []
+                for u in content.get("urls") or []]
+        apps = ((idata.get("platformSpecific") or {}).get("android") or {}).get(
+            "allowedApps") or []
         uris += [{"match": None, "uri": "androidapp://" + a["packageName"]}
                  for a in apps if a.get("packageName")]
         base.update(type=1, login={
@@ -161,12 +123,13 @@ def to_bw(item):
         })
     elif ptype == "creditCard":
         month = year = None
-        digits = re.findall(r"\d+", content.get("expirationDate") or "")
-        for d in digits:
+        for d in re.findall(r"\d+", content.get("expirationDate") or ""):
             if len(d) == 4:
                 year = d
-            elif 1 <= int(d) <= 12:
+            elif month is None and 1 <= int(d) <= 12:
                 month = str(int(d))
+            elif year is None and len(d) == 2:
+                year = "20" + d  # two-digit year
         extra = [notes] if notes else []
         if content.get("pin"):
             extra.append("PIN: " + content["pin"])
@@ -196,30 +159,40 @@ def main():
     ap.add_argument("-o", "--output", default="pass_missing.json")
     args = ap.parse_args()
 
-    bw_logins, bw_count = load_bw_logins(args.bitwarden_json)
+    bw_logins, bw_sigs, bw_count = index_bw(load_bw_export(args.bitwarden_json))
     if bw_count == 0:
         sys.exit("Found 0 logins in the Bitwarden export - wrong file?")
-    data = load_pass(args.protonpass)
+    data = load_pass_export(args.protonpass)
 
     keep, identical, bw_newer = [], 0, []
+    nonlogin_skipped = 0
     for vault in data.get("vaults", {}).values():
         for item in vault.get("items", []):
             if item.get("state") != 1:
-                continue  # Pass trash: deleted on purpose stays deleted
+                continue  # Proton Pass trash: deleted on purpose stays deleted
             idata = item.get("data", {})
-            name = idata.get("metadata", {}).get("name", "?")
+            name = (idata.get("metadata") or {}).get("name", "?")
             if idata.get("type") != "login":
-                keep.append(to_bw(item))  # for manual review
+                converted = to_bw(item)
+                if bw_nonlogin_sig(converted) in bw_sigs:
+                    nonlogin_skipped += 1  # already in Bitwarden
+                else:
+                    keep.append(converted)  # for manual review
                 continue
 
-            keys = pass_keys(idata, name)
-            match = next((bw_logins[k] for k in keys if k in bw_logins), None)
+            # Among several Bitwarden matches, one with an identical
+            # password decides it, otherwise compare against the newest.
+            matches = [m for k in pass_keys(item)
+                       for m in bw_logins.get(k, [])]
+            password = (idata.get("content") or {}).get("password", "")
+            match = (next((m for m in matches if m[0] == password), None)
+                     or (max(matches, key=lambda m: m[1]) if matches else None))
             if match is None:
                 keep.append(to_bw(item))
                 continue
 
-            password, epoch = match
-            if password == idata.get("content", {}).get("password", ""):
+            bw_password, epoch = match
+            if bw_password == password:
                 identical += 1
             elif item.get("modifyTime", 0) > epoch:
                 bw_item = to_bw(item)
@@ -234,6 +207,8 @@ def main():
 
     print(f"Kept {len(keep)} items -> {args.output}")
     print(f"Skipped {identical} identical logins already in Bitwarden")
+    if nonlogin_skipped:
+        print(f"Skipped {nonlogin_skipped} notes/cards already in Bitwarden")
     if bw_newer:
         print(f"Skipped {len(bw_newer)} conflicts where Bitwarden is newer:")
         for name in bw_newer:

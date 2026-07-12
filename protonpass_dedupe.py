@@ -33,51 +33,8 @@ import copy
 import json
 import zipfile
 from datetime import datetime, timezone
-from urllib.parse import urlparse
 
-FLAG = "[DUPLICATE? different passwords]"
-
-
-def place(url):
-    """host:port (www. stripped) or Android package name, else None."""
-    if not url:
-        return None
-    if "://" not in url:
-        url = "https://" + url
-    p = urlparse(url)
-    host = (p.hostname or "").lower().removeprefix("www.")
-    if not host:
-        return None
-    return f"{host}:{p.port}" if p.port else host
-
-
-def keys(item):
-    """All (place, username) keys for one login item."""
-    idata = item.get("data", {})
-    content = idata.get("content", {})
-    users = {u.lower() for u in
-             (content.get("itemUsername"), content.get("itemEmail")) if u}
-    if not users:
-        users = {""}
-    apps = (idata.get("platformSpecific", {}) or {}).get(
-        "android", {}).get("allowedApps", []) or []
-    places = ({place(u) for u in content.get("urls", []) or []} |
-              {a.get("packageName", "").lower() for a in apps}) - {None, ""}
-    if not places:
-        # No URL or app package: only group with same-named items
-        name = idata.get("metadata", {}).get("name", "?")
-        places = {"name:" + name.strip().lower()}
-    return {(p, u) for p in places for u in users}
-
-
-def load(path):
-    if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path) as z:
-            inner = next(n for n in z.namelist() if n.endswith("data.json"))
-            with z.open(inner) as f:
-                return json.load(f)
-    with open(path) as f:
-        return json.load(f)
+from common import FLAG, load_pass_export, pass_keys
 
 
 def day(epoch):
@@ -94,7 +51,7 @@ def main():
                     help="only print the report, write nothing")
     args = ap.parse_args()
 
-    data = load(args.export)
+    data = load_pass_export(args.export)
 
     logins, others, trashed = [], [], 0
     for vault in data.get("vaults", {}).values():
@@ -117,7 +74,7 @@ def main():
 
     key_owner = {}
     for i, item in enumerate(logins):
-        for key in keys(item):
+        for key in pass_keys(item):
             j = key_owner.setdefault(key, i)
             parent[find(i)] = find(j)
 
@@ -135,7 +92,8 @@ def main():
         if len(g) == 1:
             kept.append(g[0])
             continue
-        passwords = {i["data"].get("content", {}).get("password", "") for i in g}
+        passwords = {(i.get("data", {}).get("content") or {}).get("password", "")
+                     for i in g}
         names = ", ".join(f"{name_of(i)} ({day(i.get('modifyTime', 0))})" for i in g)
         if len(passwords) == 1:
             kept.append(g[0])
@@ -143,8 +101,8 @@ def main():
             print(f"dedup  {names}  -> keeping newest")
         else:
             for n, item in enumerate(g):
-                item = copy.deepcopy(item)
                 if n > 0:
+                    item = copy.deepcopy(item)
                     meta = item["data"]["metadata"]
                     meta["name"] = f"{FLAG} {meta['name']}"
                     flagged += 1
@@ -154,9 +112,15 @@ def main():
     login_count = len(kept)
 
     # Non-logins: drop exact-content duplicates, keep newest
+    # (itemUuid is unique per copy and must not defeat the comparison)
+    def content_key(item):
+        d = copy.deepcopy(item.get("data", {}))
+        d.get("metadata", {}).pop("itemUuid", None)
+        return json.dumps(d, sort_keys=True)
+
     seen = {}
     for item in others:
-        seen.setdefault(json.dumps(item["data"], sort_keys=True), []).append(item)
+        seen.setdefault(content_key(item), []).append(item)
     for g in seen.values():
         g.sort(key=lambda i: i.get("modifyTime", 0), reverse=True)
         kept.append(g[0])

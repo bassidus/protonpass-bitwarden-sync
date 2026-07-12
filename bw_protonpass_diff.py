@@ -7,139 +7,98 @@ import into Proton Pass (Settings -> Import -> Bitwarden).
 
 Matching key for logins: (place, username), where "place" is the URL's
 host:port (www. stripped) or an Android app package name, and the
-username matches against both Pass itemUsername and itemEmail.
+username matches against both Proton Pass itemUsername and itemEmail.
 
 Rules:
-- missing from Pass                     -> kept
-- identical password already in Pass    -> skipped
-- different password, Bitwarden newer   -> kept, name prefixed [CONFLICT]
-- different password, Pass newer        -> skipped, listed in the report
-- only matches Pass trash               -> skipped (deleted on purpose),
-                                           listed in the report
-- non-login items (notes, cards, ...)   -> kept for manual review
+- missing from Proton Pass                     -> kept
+- identical password already in Proton Pass    -> skipped
+- different password, Bitwarden newer          -> kept, name prefixed [CONFLICT]
+- different password, Proton Pass newer        -> skipped, listed in the report
+- only matches Proton Pass trash               -> skipped (deleted on purpose),
+                                                  listed in the report
+- notes/cards already in Proton Pass           -> skipped (same name and
+                                                  note text / card number)
+- other non-login items (identities, ...)      -> kept for manual review
 
 Passwords are compared in-process and never printed.
 
 Usage:
+    python bw_protonpass_diff.py bitwarden.json "Proton Pass_export_....zip" -o import_me.json
     python bw_protonpass_diff.py bitwarden.json data.json -o import_me.json
 
 Exports:
 - Bitwarden: Tools -> Export vault -> .json (unencrypted)
-- Proton Pass: Settings -> Export -> JSON, unzip and use data.json
+- Proton Pass: Settings -> Export -> JSON (zip accepted directly)
 """
 
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
-from urllib.parse import urlparse
+
+from common import (bw_epoch, bw_keys, bw_nonlogin_sig, load_bw_export,
+                    load_pass_export, pass_keys, pass_nonlogin_sig)
 
 
-def place(url):
-    """host:port (www. stripped) or Android package name, else None."""
-    if not url:
-        return None
-    if "://" not in url:
-        url = "https://" + url
-    p = urlparse(url)
-    host = (p.hostname or "").lower().removeprefix("www.")
-    if not host:
-        return None
-    return f"{host}:{p.port}" if p.port else host
+def index_pass(data):
+    """Return ({(place, username): [(password, mtime, trashed), ...]},
+    sigs, count).
 
-
-def pass_login_keys(item):
-    """All (place, username) keys for one Proton Pass login item."""
-    idata = item.get("data", {})
-    content = idata.get("content", {})
-    users = {u.lower() for u in
-             (content.get("itemUsername"), content.get("itemEmail")) if u}
-    if not users:
-        users = {""}
-    apps = (idata.get("platformSpecific", {}) or {}).get(
-        "android", {}).get("allowedApps", []) or []
-    places = ({place(u) for u in content.get("urls", []) or []} |
-              {a.get("packageName", "").lower() for a in apps}) - {None, ""}
-    if not places:
-        name = idata.get("metadata", {}).get("name", "?")
-        places = {"name:" + name.strip().lower()}
-    return {(p, u) for p in places for u in users}
-
-
-def load_pass_logins(path):
-    """Return {(place, username): (password, modify_epoch, trashed)}.
-
-    Active items (state == 1) always take precedence over trashed ones;
-    within the same state the newest modifyTime wins.
+    Every copy sharing a key is kept, so an item counts as identical if
+    ANY active copy on the other side has the same password. sigs holds
+    the note/card signatures of active non-login items.
     """
-    with open(path) as f:
-        data = json.load(f)
-
-    logins = {}
-    n = 0
+    logins, sigs, n = {}, set(), 0
     for vault in data.get("vaults", {}).values():
         for item in vault.get("items", []):
+            trashed = item.get("state") != 1
             if item.get("data", {}).get("type") != "login":
+                sig = pass_nonlogin_sig(item)
+                if sig and not trashed:
+                    sigs.add(sig)
                 continue
             n += 1
-            trashed = item.get("state") != 1
-            password = item["data"].get("content", {}).get("password", "")
+            password = (item["data"].get("content") or {}).get("password", "")
             mtime = item.get("modifyTime", 0)
-            for key in pass_login_keys(item):
-                prev = logins.get(key)
-                if prev and not prev[2] and trashed:
-                    continue  # never let trash shadow an active item
-                if prev and prev[2] == trashed and mtime < prev[1]:
-                    continue  # same state: keep the newest
-                logins[key] = (password, mtime, trashed)
-    return logins, n
-
-
-def bw_keys(item):
-    """All (place, username) keys for one Bitwarden login item."""
-    login = item.get("login") or {}
-    user = (login.get("username") or "").lower()
-    places = {place(u.get("uri")) for u in login.get("uris") or []} - {None}
-    if not places:
-        places = {"name:" + (item.get("name") or "?").strip().lower()}
-    return [(p, user) for p in places]
-
-
-def bw_epoch(item):
-    ts = item.get("revisionDate")
-    if not ts:
-        return 0
-    return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+            for key in pass_keys(item):
+                logins.setdefault(key, []).append((password, mtime, trashed))
+    return logins, sigs, n
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("bitwarden_json", help="unencrypted Bitwarden .json export")
-    ap.add_argument("protonpass_json", help="data.json from a Proton Pass export zip")
+    ap.add_argument("protonpass", help="Proton Pass export zip, or its data.json")
     ap.add_argument("-o", "--output", default="bw_missing.json")
     args = ap.parse_args()
 
-    pass_logins, pass_count = load_pass_logins(args.protonpass_json)
+    pass_logins, pass_sigs, pass_count = index_pass(
+        load_pass_export(args.protonpass))
     if pass_count == 0:
         sys.exit("Found 0 logins in the Proton Pass export - wrong file?")
 
-    with open(args.bitwarden_json) as f:
-        bw = json.load(f)
-    if bw.get("encrypted"):
-        sys.exit("Bitwarden export is encrypted - re-export as plain .json")
+    bw = load_bw_export(args.bitwarden_json)
 
     keep, identical, pass_newer, trash_only = [], 0, [], []
+    nonlogin_skipped = 0
     for item in bw.get("items", []):
         if item.get("deletedDate"):
             continue
-        if item.get("type") != 1:  # non-logins: keep for manual review
-            keep.append(item)
+        if item.get("type") != 1:
+            if bw_nonlogin_sig(item) in pass_sigs:
+                nonlogin_skipped += 1  # same note/card already in Proton Pass
+            else:
+                keep.append(item)  # for manual review
             continue
 
-        # Prefer a match against an active Pass item over a trashed one
-        matches = [pass_logins[k] for k in bw_keys(item) if k in pass_logins]
-        match = next((m for m in matches if not m[2]),
-                     matches[0] if matches else None)
+        # Prefer a match against an active Proton Pass item over a trashed
+        # one; among active matches, one with an identical password decides
+        # it, otherwise compare against the newest.
+        matches = [m for k in bw_keys(item) for m in pass_logins.get(k, [])]
+        active = [m for m in matches if not m[2]]
+        bw_password = (item.get("login") or {}).get("password") or ""
+        match = (next((m for m in active if m[0] == bw_password), None)
+                 or (max(active, key=lambda m: m[1]) if active else None)
+                 or (max(matches, key=lambda m: m[1]) if matches else None))
         if match is None:
             keep.append(item)
             continue
@@ -147,8 +106,8 @@ def main():
         password, mtime, trashed = match
         name = item.get("name", "?")
         if trashed:
-            trash_only.append(name)  # deleted in Pass on purpose
-        elif password == ((item.get("login") or {}).get("password") or ""):
+            trash_only.append(name)  # deleted in Proton Pass on purpose
+        elif password == bw_password:
             identical += 1
         elif bw_epoch(item) > mtime:
             item["name"] = f"[CONFLICT, Bitwarden newer] {name}"
@@ -163,13 +122,15 @@ def main():
         json.dump(out, f, indent=2, ensure_ascii=False)
 
     print(f"Kept {len(keep)} items -> {args.output}")
-    print(f"Skipped {identical} identical logins already in Pass")
+    print(f"Skipped {identical} identical logins already in Proton Pass")
+    if nonlogin_skipped:
+        print(f"Skipped {nonlogin_skipped} notes/cards already in Proton Pass")
     if pass_newer:
-        print(f"Skipped {len(pass_newer)} conflicts where Pass is newer:")
+        print(f"Skipped {len(pass_newer)} conflicts where Proton Pass is newer:")
         for name in pass_newer:
             print(f"  - {name}")
     if trash_only:
-        print(f"Skipped {len(trash_only)} that only match the Pass trash "
+        print(f"Skipped {len(trash_only)} that only match the Proton Pass trash "
               f"(deleted on purpose?):")
         for name in trash_only:
             print(f"  - {name}")

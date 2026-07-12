@@ -26,42 +26,8 @@ Usage:
 import argparse
 import copy
 import json
-import sys
-from datetime import datetime
-from urllib.parse import urlparse
 
-FLAG = "[DUPLICATE? different passwords]"
-
-
-def place(url):
-    """host:port (www. stripped) or Android package name, else None."""
-    if not url:
-        return None
-    if "://" not in url:
-        url = "https://" + url
-    p = urlparse(url)
-    host = (p.hostname or "").lower().removeprefix("www.")
-    if not host:
-        return None
-    return f"{host}:{p.port}" if p.port else host
-
-
-def epoch(item):
-    ts = item.get("revisionDate")
-    if not ts:
-        return 0
-    return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-
-
-def keys(item):
-    """All (place, username) keys for one login item."""
-    login = item.get("login") or {}
-    user = (login.get("username") or "").lower()
-    places = {place(u.get("uri")) for u in login.get("uris") or []} - {None}
-    if not places:
-        # No URI: only group with same-named items
-        places = {"name:" + (item.get("name") or "?").strip().lower()}
-    return {(p, user) for p in places}
+from common import FLAG, bw_epoch, bw_keys, load_bw_export
 
 
 def normalized(item):
@@ -81,10 +47,7 @@ def main():
                     help="only print the report, write nothing")
     args = ap.parse_args()
 
-    with open(args.bitwarden_json) as f:
-        bw = json.load(f)
-    if bw.get("encrypted"):
-        sys.exit("Bitwarden export is encrypted - re-export as plain .json")
+    bw = load_bw_export(args.bitwarden_json)
 
     logins, others, trashed = [], [], 0
     for item in bw.get("items", []):
@@ -106,7 +69,7 @@ def main():
 
     key_owner = {}
     for i, item in enumerate(logins):
-        for key in keys(item):
+        for key in bw_keys(item):
             j = key_owner.setdefault(key, i)
             parent[find(i)] = find(j)
 
@@ -117,7 +80,7 @@ def main():
     kept, removed, flagged = [], 0, 0
     for g in sorted(groups.values(),
                     key=lambda g: min(i.get("name", "?").lower() for i in g)):
-        g.sort(key=epoch, reverse=True)
+        g.sort(key=bw_epoch, reverse=True)
         if len(g) == 1:
             kept.append(g[0])
             continue
@@ -130,8 +93,8 @@ def main():
             print(f"dedup  {names}  -> keeping newest")
         else:
             for n, item in enumerate(g):
-                item = copy.deepcopy(item)
                 if n > 0:
+                    item = copy.deepcopy(item)
                     item["name"] = f"{FLAG} {item.get('name', '?')}"
                     flagged += 1
                 kept.append(item)
@@ -144,7 +107,7 @@ def main():
     for item in others:
         seen.setdefault(normalized(item), []).append(item)
     for g in seen.values():
-        g.sort(key=epoch, reverse=True)
+        g.sort(key=bw_epoch, reverse=True)
         kept.append(g[0])
         if len(g) > 1:
             removed += len(g) - 1
