@@ -1,0 +1,3 @@
+# Never commit vault exports or generated import files
+*.json
+*.zip
