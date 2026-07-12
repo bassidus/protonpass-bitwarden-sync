@@ -19,11 +19,15 @@ def place(url):
         return None
     if "://" not in url:
         url = "https://" + url
-    p = urlparse(url)
-    host = (p.hostname or "").lower().removeprefix("www.")
+    try:
+        p = urlparse(url)
+        host = (p.hostname or "").lower().removeprefix("www.")
+        port = p.port
+    except ValueError:  # e.g. invalid or out-of-range port
+        return None
     if not host:
         return None
-    return f"{host}:{p.port}" if p.port else host
+    return f"{host}:{port}" if port else host
 
 
 def bw_epoch(item):
