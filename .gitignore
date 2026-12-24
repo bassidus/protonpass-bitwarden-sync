@@ -3,3 +3,6 @@
 *.zip
 
 __pycache__
+# Built app
+/gui/protonpass-bitwarden-sync
+/dist/

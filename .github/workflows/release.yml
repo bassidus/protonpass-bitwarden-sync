@@ -1,0 +1,76 @@
+name: App
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Test
+        working-directory: gui
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+      - name: Build
+        working-directory: gui
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARM: "7"
+          VERSION: ${{ github.ref_name }}
+        run: |
+          name=protonpass-bitwarden-sync
+          for arch in amd64 arm64 arm 386; do
+            label=$arch
+            if [ "$arch" = arm ]; then label=armv7; fi
+            dir=../dist/$name-linux-$label
+            mkdir -p "$dir"
+            GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$dir/$name" .
+            cp ../LICENSE ../README.md "$dir"
+            tar -C "$dir" --owner=0 --group=0 -czf "$dir.tar.gz" "$name" LICENSE README.md
+          done
+          cd ../dist
+          sha256sum -- *.tar.gz > SHA256SUMS
+      - name: Start it on different distributions
+        run: |
+          for image in alpine:latest debian:stable-slim fedora:latest archlinux:latest; do
+            echo "== $image"
+            id=$(docker run -d --network host -v "$PWD/dist/protonpass-bitwarden-sync-linux-amd64:/app:ro" \
+              "$image" /app/protonpass-bitwarden-sync --no-browser --port 4242)
+            curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4242/ | grep -q "Vault sync"
+            docker rm -f "$id" > /dev/null
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes -- *.tar.gz SHA256SUMS

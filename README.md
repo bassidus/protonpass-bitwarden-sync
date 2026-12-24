@@ -1,8 +1,48 @@
 # protonpass-bitwarden-sync
 
-Python scripts (standard library only, Python 3.9+) for cleaning
-up password vaults when migrating between **Bitwarden** and **Proton Pass**.
-The four tools share a small `common.py` helper module — keep it next to
+Tools for cleaning up password vaults when migrating between **Bitwarden**
+and **Proton Pass**. Use the app, or the Python scripts if you prefer the
+terminal. Both follow the same rules and give the same result.
+
+## The app
+
+A single file that runs on any Linux distribution. It opens in your web
+browser and guides you through exporting, reviewing and importing. Drag and
+drop your export files, or choose them with the file picker.
+
+1. Download the `.tar.gz` for your computer from
+   [Releases](https://github.com/bassidus/protonpass-bitwarden-sync/releases)
+   (`amd64` for most PCs, `arm64` for most ARM boards and laptops).
+2. Unpack it and start the program inside:
+
+   ```bash
+   tar xzf protonpass-bitwarden-sync-linux-amd64.tar.gz
+   ./protonpass-bitwarden-sync
+   ```
+
+It needs a web browser and nothing else. Everything runs on your computer:
+the app listens only on `127.0.0.1`, accepts only the tab it opened, and keeps
+your files in memory. Only your browser saves a file, when you click
+"Save file". The app quits when you click "Quit", or about 30 seconds after
+you close the tab.
+
+If no browser opens, copy the address shown in the terminal. Use
+`--no-browser` to never open one, and `--port` to choose the port.
+
+To build it yourself you need Go 1.24 or later:
+
+```bash
+cd gui
+CGO_ENABLED=0 go build -trimpath -o protonpass-bitwarden-sync .
+go test ./...   # also compares the results with the Python scripts
+```
+
+The matching rules exist twice: in the Python files and in
+`gui/internal/vault`. Change both; the tests fail if they differ.
+
+## The scripts
+
+Standard library only, Python 3.9+. The four tools share a small `common.py` helper module — keep it next to
 the scripts.
 
 | Script | What it does |

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>Vault sync</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="#" id="home"><img src="icon.svg" alt="" width="28" height="28">Vault sync</a>
+    <span class="private">Runs only on this computer. Nothing is uploaded.</span>
+    <button type="button" class="quiet" id="quit">Quit</button>
+  </div>
+</header>
+<main class="wrap" id="main"><noscript>This app needs JavaScript.</noscript></main>
+<div class="sr" role="status" id="status"></div>
+<div id="drop" hidden><p>Drop to add</p></div>
+<input type="file" id="picker" multiple hidden accept=".json,.zip,.pgp,.csv">
+<script src="app.js"></script>
+</body>
+</html>
