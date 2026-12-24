@@ -10,6 +10,11 @@ A single file that runs on any Linux distribution. It opens in your web
 browser and guides you through exporting, reviewing and importing. Drag and
 drop your export files, or choose them with the file picker.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/app-dark.png">
+  <img src="docs/app-light.png" alt="The start page of the app, with four choices: copy missing logins to Proton Pass or to Bitwarden, or remove duplicates in either one">
+</picture>
+
 1. Download the `.tar.gz` for your computer from
    [Releases](https://github.com/bassidus/protonpass-bitwarden-sync/releases)
    (`amd64` for most PCs, `arm64` for most ARM boards and laptops).
